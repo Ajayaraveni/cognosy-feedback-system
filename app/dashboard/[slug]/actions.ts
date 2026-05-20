@@ -3,6 +3,21 @@
 import { revalidatePath } from "next/cache";
 import { supabase } from "@/lib/supabase";
 
+export async function resolveComplaint(
+  interactionId: string,
+  slug: string
+): Promise<{ ok: boolean; msg: string }> {
+  const { error } = await supabase
+    .from("interactions")
+    .update({ conv_status: "closed" })
+    .eq("id", interactionId);
+
+  if (error) return { ok: false, msg: error.message };
+
+  revalidatePath(`/dashboard/${slug}`);
+  return { ok: true, msg: "Marked as resolved" };
+}
+
 export async function updateClientSettings(
   id: string,
   patch: {

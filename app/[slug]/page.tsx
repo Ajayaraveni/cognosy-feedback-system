@@ -1,88 +1,46 @@
-"use client";
+import { supabase } from "@/lib/supabase";
+import { IntakeExperience, type QueueItem } from "./IntakeExperience";
 
-import { useState } from "react";
+export const dynamic = "force-dynamic";
 
-export default function Home() {
-  const [loading, setLoading] = useState(false);
+export default async function IntakePage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
 
-  async function handleSubmit(e: any) {
-    e.preventDefault();
+  const { data: client } = await supabase
+    .from("clients")
+    .select("id, business_name, slug")
+    .eq("slug", slug)
+    .maybeSingle();
 
-    setLoading(true);
+  const businessName = client?.business_name ?? "Cognosy AI";
+  const clientId = client?.id ?? "cognosy-ai";
 
-    const formData = {
-      client_id: "cognosy-ai",
-      customer_name: e.target.customer_name.value,
-      customer_phone: e.target.customer_phone.value,
-      customer_area: e.target.customer_area.value,
-      
-    };
+  // Today's queue (created today, regardless of status)
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
 
-    try {
-      await fetch(
-        process.env.NEXT_PUBLIC_N8N_WEBHOOK_URL!,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(formData),
-        }
-      );
-
-      alert("Customer added successfully");
-
-      e.target.reset();
-    } catch (error) {
-      alert("Something went wrong");
-    }
-
-    setLoading(false);
+  let queue: QueueItem[] = [];
+  if (client?.id) {
+    const { data } = await supabase
+      .from("interactions")
+      .select("id, customer_name, customer_phone, customer_area, conv_status, created_at")
+      .eq("client_id", client.id)
+      .gte("created_at", startOfDay.toISOString())
+      .order("created_at", { ascending: false })
+      .limit(50);
+    queue = (data ?? []) as QueueItem[];
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-xl p-8">
-        <h1 className="text-3xl font-bold text-center mb-8 text-blue-600">
-          Cognosy AI Feedback System
-        </h1>
-
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-5"
-        >
-          <input
-            name="customer_name"
-            placeholder="Customer Name"
-            required
-            className="w-full border p-4 rounded-xl"
-          />
-
-          <input
-            name="customer_phone"
-            placeholder="Phone Number"
-            required
-            className="w-full border p-4 rounded-xl"
-          />
-
-          <input
-            name="customer_area"
-            placeholder="Area / Location"
-            required
-            className="w-full border p-4 rounded-xl"
-          />
-
-    
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-blue-600 text-white p-4 rounded-xl font-semibold"
-          >
-            {loading ? "Submitting..." : "Submit Customer"}
-          </button>
-        </form>
-      </div>
-    </div>
+    <IntakeExperience
+      slug={slug}
+      businessName={businessName}
+      clientId={clientId}
+      initialQueue={queue}
+    />
   );
 }

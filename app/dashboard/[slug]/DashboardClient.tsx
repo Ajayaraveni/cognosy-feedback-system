@@ -8,8 +8,9 @@ import { ResolvedFeed } from "./components/ResolvedFeed";
 import { ReceptionQueue } from "./components/ReceptionQueue";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { BrandAvatar } from "./components/BrandAvatar";
+import { ComplaintDetail } from "./components/ComplaintDetail";
 import type { Client, Interaction } from "./types";
-import { isComplaint, isPending, isResolved } from "./utils";
+import { dedupeInteractions, isComplaint, isPending, isResolved } from "./utils";
 
 export function DashboardClient({
   client,
@@ -20,23 +21,38 @@ export function DashboardClient({
 }) {
   const [section, setSection] = useState<SectionId>("overview");
   const [navOpen, setNavOpen] = useState(false);
+  // Local override map so "Mark Resolved" reflects instantly without a refetch.
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({});
+  const [openComplaint, setOpenComplaint] = useState<Interaction | null>(null);
 
   const { complaints, resolved, queue, stats } = useMemo(() => {
-    const complaints = interactions.filter(isComplaint);
-    const resolved = interactions.filter(isResolved);
-    const queue = interactions.filter(isPending);
+    // 1. Dedup: collapse multiple rows per customer into one lifecycle.
+    const deduped = dedupeInteractions(interactions).map((i) =>
+      statusOverrides[i.id]
+        ? { ...i, conv_status: statusOverrides[i.id] }
+        : i
+    );
+    // 2. Classify mutually-exclusively: resolved wins over open complaint.
+    const resolved = deduped.filter(isResolved);
+    const complaints = deduped.filter((i) => isComplaint(i) && !isResolved(i));
+    const queue = deduped.filter(isPending);
     return {
       complaints,
       resolved,
       queue,
       stats: {
-        total: interactions.length,
+        total: deduped.length,
         resolved: resolved.length,
         complaints: complaints.length,
         pending: queue.length,
       },
     };
-  }, [interactions]);
+  }, [interactions, statusOverrides]);
+
+  function handleResolved(id: string) {
+    setStatusOverrides((m) => ({ ...m, [id]: "closed" }));
+    setOpenComplaint(null);
+  }
 
   const sectionMeta: Record<
     SectionId,
@@ -145,7 +161,7 @@ export function DashboardClient({
                         onClick: () => setSection("complaints"),
                       }}
                     >
-                      <ComplaintsFeed items={complaints.slice(0, 5)} />
+                      <ComplaintsFeed items={complaints.slice(0, 5)} onSelect={setOpenComplaint} />
                     </Card>
                     <Card
                       title="Resolved Conversations"
@@ -178,7 +194,7 @@ export function DashboardClient({
                   }`}
                   eyebrow="Needs attention"
                 >
-                  <ComplaintsFeed items={complaints} />
+                  <ComplaintsFeed items={complaints} onSelect={setOpenComplaint} />
                 </Card>
               )}
 
@@ -217,6 +233,14 @@ export function DashboardClient({
           </main>
         </div>
       </div>
+
+      <ComplaintDetail
+        open={openComplaint !== null}
+        complaint={openComplaint}
+        slug={client.slug}
+        onClose={() => setOpenComplaint(null)}
+        onResolved={handleResolved}
+      />
     </div>
   );
 }
