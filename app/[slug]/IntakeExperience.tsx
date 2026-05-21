@@ -232,6 +232,8 @@ export function IntakeExperience({
             </FrameCard>
           </section>
         </div>
+
+        <CognosyFooter variant="dark" className="mt-10 sm:mt-14" />
       </div>
 
       {/* Toast */}
@@ -262,8 +264,6 @@ export function IntakeExperience({
             </div>
           </div>
         )}
-
-        <CognosyFooter variant="dark" className="mt-10 sm:mt-14" />
       </div>
     </div>
   );
