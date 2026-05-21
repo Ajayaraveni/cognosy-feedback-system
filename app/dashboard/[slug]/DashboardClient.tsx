@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Sidebar, type SectionId } from "./components/Sidebar";
 import { StatCard } from "./components/StatCard";
 import { ComplaintsFeed } from "./components/ComplaintsFeed";
@@ -9,37 +9,77 @@ import { ReceptionQueue } from "./components/ReceptionQueue";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { BrandAvatar } from "./components/BrandAvatar";
 import { ComplaintDetail } from "./components/ComplaintDetail";
+import { InteractionDetail } from "./components/InteractionDetail";
+import { FilterBar, type StatusFilter } from "./components/FilterBar";
+import { ToastProvider } from "./components/Toast";
 import type { Client, Interaction } from "./types";
 import { dedupeInteractions, isComplaint, isPending, isResolved } from "./utils";
+import { useRealtimeInteractions } from "./useRealtimeInteractions";
+import { CognosyFooter } from "../../components/CognosyFooter";
 
-export function DashboardClient({
+function DashboardInner({
   client,
-  interactions,
+  interactions: initialInteractions,
 }: {
   client: Client;
   interactions: Interaction[];
 }) {
   const [section, setSection] = useState<SectionId>("overview");
   const [navOpen, setNavOpen] = useState(false);
-  // Local override map so "Mark Resolved" reflects instantly without a refetch.
-  const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({});
-  const [openComplaint, setOpenComplaint] = useState<Interaction | null>(null);
 
-  const { complaints, resolved, queue, stats } = useMemo(() => {
-    // 1. Dedup: collapse multiple rows per customer into one lifecycle.
-    const deduped = dedupeInteractions(interactions).map((i) =>
+  // Live row store — seeded from server, mutated by realtime + optimistic actions.
+  const [rows, setRows] = useState<Interaction[]>(initialInteractions);
+  useEffect(() => {
+    setRows(initialInteractions);
+  }, [initialInteractions]);
+
+  // Realtime subscription scoped to this client. INSERT/UPDATE/DELETE merge in.
+  useRealtimeInteractions(client.id, {
+    onInsert: (row) =>
+      setRows((r) => (r.some((x) => x.id === row.id) ? r : [row, ...r])),
+    onUpdate: (row) =>
+      setRows((r) => r.map((x) => (x.id === row.id ? { ...x, ...row } : x))),
+    onDelete: (id) => setRows((r) => r.filter((x) => x.id !== id)),
+  });
+
+  // Optimistic status override map — applied on top of `rows` so action-triggered
+  // changes show instantly even before the realtime UPDATE arrives.
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({});
+
+  const applyStatus = useCallback((id: string, status: string) => {
+    setStatusOverrides((m) => ({ ...m, [id]: status }));
+  }, []);
+
+  // Drawers
+  const [openComplaint, setOpenComplaint] = useState<Interaction | null>(null);
+  const [openInteraction, setOpenInteraction] = useState<Interaction | null>(null);
+
+  // Filters (per-section state — simple and explicit)
+  const [queueQuery, setQueueQuery] = useState("");
+  const [queueStatus, setQueueStatus] = useState<StatusFilter>("all");
+  const [complaintsQuery, setComplaintsQuery] = useState("");
+  const [complaintsStatus, setComplaintsStatus] = useState<StatusFilter>("all");
+  const [resolvedQuery, setResolvedQuery] = useState("");
+
+  const { complaints, resolved, queue, stats, lookup } = useMemo(() => {
+    // 1. Apply optimistic overrides.
+    const withOverrides = rows.map((i) =>
       statusOverrides[i.id]
         ? { ...i, conv_status: statusOverrides[i.id] }
         : i
     );
-    // 2. Classify mutually-exclusively: resolved wins over open complaint.
+    // 2. Dedup by (client_id, customer_phone) — collapses n8n-created duplicates.
+    const deduped = dedupeInteractions(withOverrides);
+    // 3. Classify mutually-exclusively: resolved wins over open complaint.
     const resolved = deduped.filter(isResolved);
     const complaints = deduped.filter((i) => isComplaint(i) && !isResolved(i));
     const queue = deduped.filter(isPending);
+    const lookup = new Map(deduped.map((d) => [d.id, d]));
     return {
       complaints,
       resolved,
       queue,
+      lookup,
       stats: {
         total: deduped.length,
         resolved: resolved.length,
@@ -47,10 +87,22 @@ export function DashboardClient({
         pending: queue.length,
       },
     };
-  }, [interactions, statusOverrides]);
+  }, [rows, statusOverrides]);
+
+  // Keep open drawers in sync with the latest row data.
+  useEffect(() => {
+    if (openComplaint) {
+      const fresh = lookup.get(openComplaint.id);
+      if (fresh && fresh !== openComplaint) setOpenComplaint(fresh);
+    }
+    if (openInteraction) {
+      const fresh = lookup.get(openInteraction.id);
+      if (fresh && fresh !== openInteraction) setOpenInteraction(fresh);
+    }
+  }, [lookup, openComplaint, openInteraction]);
 
   function handleResolved(id: string) {
-    setStatusOverrides((m) => ({ ...m, [id]: "closed" }));
+    applyStatus(id, "closed");
     setOpenComplaint(null);
   }
 
@@ -182,43 +234,71 @@ export function DashboardClient({
                       onClick: () => setSection("queue"),
                     }}
                   >
-                    <ReceptionQueue items={queue.slice(0, 5)} />
+                    <ReceptionQueue items={queue.slice(0, 5)} onSelect={setOpenInteraction} />
                   </Card>
                 </>
               )}
 
-              {section === "complaints" && (
-                <Card
-                  title={`${complaints.length} complaint${
-                    complaints.length === 1 ? "" : "s"
-                  }`}
-                  eyebrow="Needs attention"
-                >
-                  <ComplaintsFeed items={complaints} onSelect={setOpenComplaint} />
-                </Card>
-              )}
+              {section === "complaints" && (() => {
+                const filtered = filterInteractions(complaints, complaintsQuery, complaintsStatus);
+                return (
+                  <Card
+                    title={`${filtered.length} of ${complaints.length} complaint${
+                      complaints.length === 1 ? "" : "s"
+                    }`}
+                    eyebrow="Needs attention"
+                  >
+                    <FilterBar
+                      query={complaintsQuery}
+                      onQuery={setComplaintsQuery}
+                      status={complaintsStatus}
+                      onStatus={setComplaintsStatus}
+                    />
+                    <ComplaintsFeed items={filtered} onSelect={setOpenComplaint} />
+                  </Card>
+                );
+              })()}
 
-              {section === "resolved" && (
-                <Card
-                  title={`${resolved.length} resolved conversation${
-                    resolved.length === 1 ? "" : "s"
-                  }`}
-                  eyebrow="Closed"
-                >
-                  <ResolvedFeed items={resolved} />
-                </Card>
-              )}
+              {section === "resolved" && (() => {
+                const filtered = filterInteractions(resolved, resolvedQuery, "all");
+                return (
+                  <Card
+                    title={`${filtered.length} of ${resolved.length} resolved conversation${
+                      resolved.length === 1 ? "" : "s"
+                    }`}
+                    eyebrow="Closed"
+                  >
+                    <FilterBar
+                      query={resolvedQuery}
+                      onQuery={setResolvedQuery}
+                      status="all"
+                      onStatus={() => {}}
+                      showStatusFilter={false}
+                    />
+                    <ResolvedFeed items={filtered} />
+                  </Card>
+                );
+              })()}
 
-              {section === "queue" && (
-                <Card
-                  title={`${queue.length} customer${
-                    queue.length === 1 ? "" : "s"
-                  } awaiting reply`}
-                  eyebrow="Live queue"
-                >
-                  <ReceptionQueue items={queue} />
-                </Card>
-              )}
+              {section === "queue" && (() => {
+                const filtered = filterInteractions(queue, queueQuery, queueStatus);
+                return (
+                  <Card
+                    title={`${filtered.length} of ${queue.length} customer${
+                      queue.length === 1 ? "" : "s"
+                    } in queue`}
+                    eyebrow="Live operational inbox"
+                  >
+                    <FilterBar
+                      query={queueQuery}
+                      onQuery={setQueueQuery}
+                      status={queueStatus}
+                      onStatus={setQueueStatus}
+                    />
+                    <ReceptionQueue items={filtered} onSelect={setOpenInteraction} />
+                  </Card>
+                );
+              })()}
 
               {section === "settings" && (
                 <Card
@@ -229,6 +309,8 @@ export function DashboardClient({
                   <SettingsPanel client={client} />
                 </Card>
               )}
+
+              <CognosyFooter className="mt-10 sm:mt-14" />
             </div>
           </main>
         </div>
@@ -241,7 +323,46 @@ export function DashboardClient({
         onClose={() => setOpenComplaint(null)}
         onResolved={handleResolved}
       />
+
+      <InteractionDetail
+        open={openInteraction !== null}
+        interaction={openInteraction}
+        slug={client.slug}
+        onClose={() => setOpenInteraction(null)}
+        onStatusChange={applyStatus}
+      />
     </div>
+  );
+}
+
+function filterInteractions(
+  items: Interaction[],
+  query: string,
+  status: StatusFilter
+): Interaction[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((i) => {
+    if (status !== "all") {
+      const s = (i.conv_status ?? "").toLowerCase();
+      if (s !== status) return false;
+    }
+    if (!q) return true;
+    return (
+      (i.customer_name ?? "").toLowerCase().includes(q) ||
+      (i.customer_phone ?? "").toLowerCase().includes(q) ||
+      (i.customer_area ?? "").toLowerCase().includes(q)
+    );
+  });
+}
+
+export function DashboardClient(props: {
+  client: Client;
+  interactions: Interaction[];
+}) {
+  return (
+    <ToastProvider>
+      <DashboardInner {...props} />
+    </ToastProvider>
   );
 }
 

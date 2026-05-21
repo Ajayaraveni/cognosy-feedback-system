@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { addToQueue, sendFeedback } from "./actions";
+import { CognosyFooter } from "../components/CognosyFooter";
 
 export type QueueItem = {
   id: string;
@@ -261,6 +262,8 @@ export function IntakeExperience({
             </div>
           </div>
         )}
+
+        <CognosyFooter variant="dark" className="mt-10 sm:mt-14" />
       </div>
     </div>
   );
