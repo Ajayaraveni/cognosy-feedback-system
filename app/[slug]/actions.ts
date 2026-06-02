@@ -17,6 +17,29 @@ export async function addToQueue(
     customer_area: string;
   }
 ): Promise<ActionResult<QueueItem>> {
+
+  // Check if this customer already exists for this client
+  const { data: existingCustomer, error: duplicateError } = await supabase
+    .from("interactions")
+    .select("id")
+    .eq("client_id", clientId)
+    .eq("customer_phone", input.customer_phone)
+    .limit(1);
+
+  if (duplicateError) {
+    return {
+      ok: false,
+      msg: "Failed to check for duplicate customer",
+    };
+  }
+
+  if (existingCustomer && existingCustomer.length > 0) {
+    return {
+      ok: false,
+      msg: "This customer has already received a feedback request.",
+    };
+  }
+
   const { data, error } = await supabase
     .from("interactions")
     .insert({
